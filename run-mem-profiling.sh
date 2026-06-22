@@ -39,20 +39,21 @@ RETH="/home/oasis/projects/reth/target/profiling/reth"
 # not fit this host; a testnet exercises the same live-tip leak code paths in a
 # fraction of the space. Switch to sepolia by changing CHAIN here and
 # NETWORK + CHECKPOINT_URL in run-beacon.sh.
-CHAIN="hoodi"
+CHAIN="mainnet"
 
-# Datadir for the testnet node (tens of GB, even during sync).
-DATADIR="/home/oasis/.local/share/reth/${CHAIN}-prof"
+# Datadir on the freed NVMe (/data, ~1.8 TB). eth-mainnet to avoid any confusion
+# with the disabled PulseChain node data.
+DATADIR="/data/eth-mainnet/reth"
 
 # Node storage mode: "--minimal" (max pruning), "--full" (typical operator
 # config), or "" (archive, full history). On mainnet, --full is most
 # representative of a real live node; see MAINNET-SYNC.md for disk sizing.
-NODE_MODE="--minimal"
+NODE_MODE="--full"
 
 # Hard disk budget in GB for RETH's datadir. A Hoodi node is only tens of GB
 # even mid-sync, so this is a generous safety cap rather than a real limit.
 # For a mainnet --full sync, plan for ~1.2 TB and set this to e.g. 1200.
-DISK_CAP_GB=150
+DISK_CAP_GB=1500
 
 # Engine API (auth-RPC) — the consensus client connects here. The JWT secret is
 # shared with the CL; it is generated automatically if missing.
@@ -161,6 +162,7 @@ echo
 "$RETH" node \
   --chain "$CHAIN" \
   $NODE_MODE \
+  --jit \
   --datadir "$DATADIR" \
   --authrpc.addr "$AUTHRPC_ADDR" \
   --authrpc.port "$AUTHRPC_PORT" \

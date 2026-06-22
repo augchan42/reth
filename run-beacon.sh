@@ -14,23 +14,24 @@ set -euo pipefail
 # --------------------------------------------------------------------------- #
 # Configuration — edit these.
 # --------------------------------------------------------------------------- #
-LIGHTHOUSE="$(command -v lighthouse || echo /home/oasis/.local/bin/lighthouse)"
+# Official sigp Lighthouse, installed for Ethereum mainnet. Distinct from the
+# disabled PulseChain Lighthouse at /opt/lighthouse/.../lh.
+LIGHTHOUSE="/home/oasis/.local/bin/lighthouse-eth-mainnet"
 
-# Testnet to follow. MUST match CHAIN in run-mem-profiling.sh.
-# For sepolia: NETWORK=sepolia, CHECKPOINT_URL=https://sepolia.checkpoint-sync.ethpandaops.io
-NETWORK="hoodi"
+# Network to follow. MUST match CHAIN in run-mem-profiling.sh.
+NETWORK="mainnet"
 
-DATADIR="/home/oasis/.local/share/lighthouse-${NETWORK}"
+DATADIR="/data/eth-mainnet/lighthouse"
 
 # Engine API endpoint of the reth node (matches run-mem-profiling.sh).
 EXECUTION_ENDPOINT="http://127.0.0.1:8551"
 
-# Shared JWT secret — MUST match the one reth generated (its ${CHAIN}-prof dir).
-JWT_SECRET="/home/oasis/.local/share/reth/${NETWORK}-prof/jwt.hex"
+# Shared JWT secret — MUST match the one reth generated (its DATADIR).
+JWT_SECRET="/data/eth-mainnet/reth/jwt.hex"
 
-# Public checkpoint-sync provider for the testnet. See community list:
+# Public mainnet checkpoint-sync provider. See community list:
 # https://eth-clients.github.io/checkpoint-sync-endpoints/
-CHECKPOINT_URL="https://hoodi.beaconstate.info"
+CHECKPOINT_URL="https://mainnet.checkpoint.sigp.io"
 
 # --------------------------------------------------------------------------- #
 # Sanity checks.
