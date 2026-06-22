@@ -33,15 +33,26 @@ set -euo pipefail
 # --------------------------------------------------------------------------- #
 RETH="/home/oasis/projects/reth/target/profiling/reth"
 
-# Datadir for the (pruned, minimal) mainnet node. ~350 GB expected.
-DATADIR="/home/oasis/.local/share/reth/mainnet-prof"
+# Testnet to follow. Hoodi is the smallest/newest Ethereum testnet — fastest to
+# a live tip and tiny on disk. A full mainnet sync transiently needs ~750+ GB
+# (the Bodies stage stores ALL historical tx bodies before pruning), which does
+# not fit this host; a testnet exercises the same live-tip leak code paths in a
+# fraction of the space. Switch to sepolia by changing CHAIN here and
+# NETWORK + CHECKPOINT_URL in run-beacon.sh.
+CHAIN="hoodi"
 
-# Hard disk budget in GB for RETH's datadir. The host disk is ~915 GB; with
-# ~150 GB of non-reth usage and a small (blob-pruned, checkpoint-synced) CL,
-# reth can safely use ~700 GB while leaving headroom. The previous 380 GB cap
-# was based on a stale 500 GB-disk assumption and tripped during initial sync
-# while the datadir was at its normal ~382 GB --minimal size.
-DISK_CAP_GB=700
+# Datadir for the testnet node (tens of GB, even during sync).
+DATADIR="/home/oasis/.local/share/reth/${CHAIN}-prof"
+
+# Node storage mode: "--minimal" (max pruning), "--full" (typical operator
+# config), or "" (archive, full history). On mainnet, --full is most
+# representative of a real live node; see MAINNET-SYNC.md for disk sizing.
+NODE_MODE="--minimal"
+
+# Hard disk budget in GB for RETH's datadir. A Hoodi node is only tens of GB
+# even mid-sync, so this is a generous safety cap rather than a real limit.
+# For a mainnet --full sync, plan for ~1.2 TB and set this to e.g. 1200.
+DISK_CAP_GB=150
 
 # Engine API (auth-RPC) — the consensus client connects here. The JWT secret is
 # shared with the CL; it is generated automatically if missing.
@@ -138,7 +149,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "Starting reth (minimal, live-tip, CL-driven) with jemalloc profiling..."
+echo "Starting reth ($CHAIN, minimal, live-tip, CL-driven) with jemalloc profiling..."
+echo "  chain   : $CHAIN"
 echo "  datadir : $DATADIR"
 echo "  engine  : http://${AUTHRPC_ADDR}:${AUTHRPC_PORT}  (jwt: $JWT_SECRET)"
 echo "  metrics : http://${METRICS_ADDR}:${METRICS_PORT}  (heap: ${HEAP_URL})"
@@ -147,7 +159,8 @@ echo "  >> Start your consensus client now (see command at the bottom of this sc
 echo
 
 "$RETH" node \
-  --minimal \
+  --chain "$CHAIN" \
+  $NODE_MODE \
   --datadir "$DATADIR" \
   --authrpc.addr "$AUTHRPC_ADDR" \
   --authrpc.port "$AUTHRPC_PORT" \
@@ -165,21 +178,14 @@ wait "$RETH_PID"
 # --------------------------------------------------------------------------- #
 # CONSENSUS CLIENT (run in a SEPARATE terminal).
 #
-# Lighthouse with checkpoint sync reaches the tip in minutes and keeps disk
-# small. Point it at the SAME JWT secret this script generated.
-# Install: https://lighthouse-book.sigmaprime.io/installation.html
-#
-#   lighthouse bn \
-#     --network mainnet \
-#     --datadir /home/oasis/.local/share/lighthouse \
-#     --execution-endpoint http://127.0.0.1:8551 \
-#     --execution-jwt /home/oasis/.local/share/reth/mainnet-prof/jwt.hex \
-#     --checkpoint-sync-url https://mainnet.checkpoint.sigp.io \
-#     --prune-blobs true
+# Run ~/projects/lighthouse/run-beacon.sh — it is preconfigured for the same
+# testnet (CHAIN/NETWORK), the same JWT this script generates, and checkpoint
+# sync. Start it in a second terminal after this script is up.
 #
 # The CL drives reth to the tip; reth then follows the live chain. The leak (if
 # steady-state) should appear in the heap snapshots over the following days.
-# Compare snapshots with:
-#   jeprof --text --base=~/jeprof/heap-<earlier>.prof \
+# The /debug/pprof/heap endpoint returns Google pprof protobuf — analyze with
+# pprof (NOT jeprof):
+#   pprof -top -diff_base=~/jeprof/heap-<earlier>.prof \
 #     /home/oasis/projects/reth/target/profiling/reth ~/jeprof/heap-<later>.prof
 # --------------------------------------------------------------------------- #
