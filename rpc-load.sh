@@ -1,71 +1,112 @@
 #!/usr/bin/env bash
 #
-# rpc-load.sh — representative JSON-RPC workload to stress the leak-prone surfaces
-# that the clean baseline never exercised: getLogs, filter lifecycle (incl. leaky
-# clients that never uninstall), and debug/trace machinery.
+# rpc-load.sh v2 — representative JSON-RPC workload for the reth leak experiment.
 #
-# Run this AFTER reth is back at the tip with ENABLE_RPC=true. It loops forever;
-# Ctrl-C to stop. Tune the request rate with RATE_SLEEP (seconds between rounds).
+# v2 changes (after independent review):
+#   * SELF-VERIFYING: every response is checked for "error"; per-method failure
+#     counts are tracked and logged. A silently-broken query can no longer
+#     invalidate days of data.
+#   * LIVE-FILTER ACCUMULATION: reth evicts filters idle > 5 min
+#     (DEFAULT_STALE_FILTER_TTL), so abandoned filters are bounded and can NOT
+#     leak. Instead we maintain a GROWING set of live filters and poll every one
+#     each round (well under the TTL) so the registry genuinely accumulates —
+#     up to LIVE_FILTER_CAP. Polling uses JSON-RPC BATCHES, which also exercises
+#     batch handling. Some abandonment traffic is kept to test eviction residue.
 #
-#   RATE_SLEEP=0.5 ./rpc-load.sh          # heavier
+# Run AFTER reth is at the tip with ENABLE_RPC=true. Ctrl-C to stop.
+#   RATE_SLEEP=0.5 LIVE_FILTER_CAP=1000 ./rpc-load.sh
 #
 set -uo pipefail
 
 RPC="http://127.0.0.1:8545"
 RATE_SLEEP="${RATE_SLEEP:-1}"
+LIVE_FILTER_CAP="${LIVE_FILTER_CAP:-500}"
+BATCH_SIZE=100
 LOG="${LOG:-$HOME/reth-watch/rpc-load.log}"
-# ERC-20 Transfer(address,address,uint256) topic0 — extremely common, lots of logs.
 TRANSFER="0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
-# USDC — a single very-busy contract. Filtering to it keeps getLogs under reth's
-# 20k-results cap while still returning thousands of logs (real allocation work).
+# USDC — single very-busy contract; keeps getLogs under reth's 20k-results cap.
 USDC="0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
 
 mkdir -p "$(dirname "$LOG")"
 
-rpc() { # method  params-json
-  curl -s --max-time 30 -H 'content-type: application/json' \
-    --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$RPC"
+declare -A FAILS  # per-method failure counters
+declare -a LIVE_FILTERS=()
+
+rpc() { # method params-json -> response on stdout; bumps FAILS[method] on error
+  local resp
+  resp="$(curl -s --max-time 30 -H 'content-type: application/json' \
+    --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$RPC")"
+  if [[ -z "$resp" || "$resp" == *'"error"'* ]]; then
+    FAILS[$1]=$(( ${FAILS[$1]:-0} + 1 ))
+    return 1
+  fi
+  printf '%s' "$resp"
 }
 result_hex() { grep -o '"result":"0x[0-9a-fA-F]*"' | grep -o '0x[0-9a-fA-F]*' | head -1; }
 
-echo "$(date '+%F %T') rpc-load starting against $RPC (rate_sleep=${RATE_SLEEP}s)" | tee -a "$LOG"
+# Poll every live filter via JSON-RPC batches of $BATCH_SIZE.
+poll_live_filters() {
+  local total=${#LIVE_FILTERS[@]} i=0
+  while (( i < total )); do
+    local batch="[" j=0
+    while (( j < BATCH_SIZE && i < total )); do
+      (( j > 0 )) && batch+=","
+      batch+="{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"eth_getFilterChanges\",\"params\":[\"${LIVE_FILTERS[$i]}\"]}"
+      i=$((i+1)); j=$((j+1))
+    done
+    batch+="]"
+    local resp; resp="$(curl -s --max-time 60 -H 'content-type: application/json' --data "$batch" "$RPC")"
+    # count errors inside the batch response
+    local errs; errs="$(printf '%s' "$resp" | grep -o '"error"' | wc -l)"
+    (( errs > 0 )) && FAILS[batch_getFilterChanges]=$(( ${FAILS[batch_getFilterChanges]:-0} + errs ))
+  done
+}
+
+fails_summary() {
+  local out="" k
+  for k in "${!FAILS[@]}"; do out+="$k=${FAILS[$k]} "; done
+  [[ -n "$out" ]] && printf 'FAILS: %s' "$out" || printf 'FAILS: none'
+}
+
+echo "$(date '+%F %T') rpc-load v2 starting against $RPC (rate_sleep=${RATE_SLEEP}s live_filter_cap=${LIVE_FILTER_CAP} batch=${BATCH_SIZE})" | tee -a "$LOG"
 
 i=0
 while true; do
   i=$((i + 1))
 
-  # current head
   cur_hex="$(rpc eth_blockNumber '[]' | result_hex)"
-  if [[ -z "${cur_hex:-}" ]]; then echo "$(date '+%F %T') no head yet, waiting" | tee -a "$LOG"; sleep 5; continue; fi
+  if [[ -z "${cur_hex:-}" ]]; then echo "$(date '+%F %T') no head, waiting" | tee -a "$LOG"; sleep 5; continue; fi
   cur=$(( cur_hex ))
-  from_hex="$(printf '0x%x' $((cur - 25)))"    # 25-block window keeps USDC logs < 20k cap
+  from_hex="$(printf '0x%x' $((cur - 25)))"
   to_hex="$(printf '0x%x' "$cur")"
 
-  # 1. full block with all txs (decodes every tx — allocation heavy)
-  rpc eth_getBlockByNumber "[\"$to_hex\", true]" >/dev/null
+  # 1. full block decode
+  rpc eth_getBlockByNumber "[\"$to_hex\", true]" >/dev/null || true
 
-  # 2. getLogs over ~25 blocks, USDC Transfers (~thousands of logs, under the cap)
-  rpc eth_getLogs "[{\"fromBlock\":\"$from_hex\",\"toBlock\":\"$to_hex\",\"address\":\"$USDC\",\"topics\":[\"$TRANSFER\"]}]" >/dev/null
+  # 2. getLogs, USDC Transfers over 25 blocks (thousands of logs, under the cap)
+  rpc eth_getLogs "[{\"fromBlock\":\"$from_hex\",\"toBlock\":\"$to_hex\",\"address\":\"$USDC\",\"topics\":[\"$TRANSFER\"]}]" >/dev/null || true
 
-  # 3. FILTER LIFECYCLE — the prime suspect.
-  #    Create a filter (tracking new USDC Transfers from the tip), poll it once,
-  #    then ABANDON it (simulate a leaky client that never uninstalls). Every 10th
-  #    round we DO uninstall, to mix behaviours.
-  fid="$(rpc eth_newFilter "[{\"fromBlock\":\"latest\",\"address\":\"$USDC\",\"topics\":[\"$TRANSFER\"]}]" | result_hex)"
-  if [[ -n "${fid:-}" ]]; then
-    rpc eth_getFilterChanges "[\"$fid\"]" >/dev/null
-    if (( i % 10 == 0 )); then rpc eth_uninstallFilter "[\"$fid\"]" >/dev/null; fi
+  # 3a. LIVE-FILTER ACCUMULATION (the real registry-growth test)
+  if (( ${#LIVE_FILTERS[@]} < LIVE_FILTER_CAP )); then
+    fid="$(rpc eth_newFilter "[{\"fromBlock\":\"latest\",\"address\":\"$USDC\",\"topics\":[\"$TRANSFER\"]}]" | result_hex || true)"
+    [[ -n "${fid:-}" ]] && LIVE_FILTERS+=("$fid")
   fi
-  # a pending-tx filter too (different registry path)
-  pend="$(rpc eth_newPendingTransactionFilter '[]' | result_hex)"
-  [[ -n "${pend:-}" ]] && rpc eth_getFilterChanges "[\"$pend\"]" >/dev/null
+  poll_live_filters   # keeps every filter alive (idle < 5 min TTL) and accumulating
 
-  # 4. tracing — trace caches are a classic growth source
-  rpc trace_block "[\"$to_hex\"]" >/dev/null
-  rpc debug_traceBlockByNumber "[\"$to_hex\", {\"tracer\":\"callTracer\"}]" >/dev/null
+  # 3b. eviction-residue traffic: create + poll once + abandon (TTL will evict)
+  aband="$(rpc eth_newFilter "[{\"fromBlock\":\"latest\",\"address\":\"$USDC\",\"topics\":[\"$TRANSFER\"]}]" | result_hex || true)"
+  [[ -n "${aband:-}" ]] && rpc eth_getFilterChanges "[\"$aband\"]" >/dev/null || true
+
+  # 3c. pending-tx filter (different registry path), also abandoned
+  pend="$(rpc eth_newPendingTransactionFilter '[]' | result_hex || true)"
+  [[ -n "${pend:-}" ]] && rpc eth_getFilterChanges "[\"$pend\"]" >/dev/null || true
+
+  # 4. tracing
+  rpc trace_block "[\"$to_hex\"]" >/dev/null || true
+  rpc debug_traceBlockByNumber "[\"$to_hex\", {\"tracer\":\"callTracer\"}]" >/dev/null || true
 
   if (( i % 60 == 0 )); then
-    echo "$(date '+%F %T') round=$i head=$cur (filters created≈$i, uninstalled≈$((i/10)))" | tee -a "$LOG"
+    echo "$(date '+%F %T') round=$i head=$cur live_filters=${#LIVE_FILTERS[@]} $(fails_summary)" | tee -a "$LOG"
   fi
   sleep "$RATE_SLEEP"
 done
