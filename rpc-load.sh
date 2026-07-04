@@ -33,10 +33,13 @@ declare -A FAILS  # per-method failure counters
 declare -a LIVE_FILTERS=()
 
 rpc() { # method params-json -> response on stdout; bumps FAILS[method] on error
+  # NOTE: a JSON-RPC protocol error is `"error":{"code":...}` with NO "result".
+  # Trace results legitimately contain "error" fields for reverted internal
+  # calls, so a naive `"error"` substring check false-positives on them.
   local resp
   resp="$(curl -s --max-time 30 -H 'content-type: application/json' \
     --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$1\",\"params\":$2}" "$RPC")"
-  if [[ -z "$resp" || "$resp" == *'"error"'* ]]; then
+  if [[ -z "$resp" || "$resp" != *'"result"'* ]]; then
     FAILS[$1]=$(( ${FAILS[$1]:-0} + 1 ))
     return 1
   fi
@@ -56,8 +59,8 @@ poll_live_filters() {
     done
     batch+="]"
     local resp; resp="$(curl -s --max-time 60 -H 'content-type: application/json' --data "$batch" "$RPC")"
-    # count errors inside the batch response
-    local errs; errs="$(printf '%s' "$resp" | grep -o '"error"' | wc -l)"
+    # count protocol errors inside the batch response ("error":{"code":...})
+    local errs; errs="$(printf '%s' "$resp" | grep -o '"error":{"code"' | wc -l)"
     (( errs > 0 )) && FAILS[batch_getFilterChanges]=$(( ${FAILS[batch_getFilterChanges]:-0} + errs ))
   done
 }
