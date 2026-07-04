@@ -65,6 +65,18 @@ JWT_SECRET="$DATADIR/jwt.hex"
 METRICS_ADDR="127.0.0.1"
 METRICS_PORT="9001"
 
+# JSON-RPC surface. The CLEAN BASELINE ran with this OFF (engine API only) and
+# showed no leak over 4+ days. For the RPC-load leak experiment set ENABLE_RPC=true
+# and drive it with rpc-load.sh. Namespaces: eth/net/web3 = normal; txpool =
+# mempool; debug/trace = heavy trace machinery (prime leak suspects). WS adds
+# eth_subscribe (subscription-registry leak surface).
+ENABLE_RPC="true"
+HTTP_ADDR="127.0.0.1"
+HTTP_PORT="8545"
+WS_PORT="8546"
+RPC_API="eth,net,web3,txpool,debug,trace"
+WS_API="eth,net,web3"
+
 # Where to store heap snapshots (small, sampled jeprof profiles).
 SNAPSHOT_DIR="/home/oasis/jeprof"
 SNAPSHOT_INTERVAL_SEC=900   # one heap snapshot every 15 minutes
@@ -159,6 +171,16 @@ echo "  MALLOC_CONF=$MALLOC_CONF"
 echo "  >> Start your consensus client now (see command at the bottom of this script)."
 echo
 
+# Assemble optional JSON-RPC flags (empty in clean-baseline mode).
+RPC_FLAGS=()
+if [[ "$ENABLE_RPC" == "true" ]]; then
+  RPC_FLAGS=(
+    --http --http.addr "$HTTP_ADDR" --http.port "$HTTP_PORT" --http.api "$RPC_API"
+    --ws   --ws.addr   "$HTTP_ADDR" --ws.port   "$WS_PORT"  --ws.api  "$WS_API"
+  )
+  echo "  rpc     : http://${HTTP_ADDR}:${HTTP_PORT} (api: ${RPC_API})  ws:${WS_PORT} (api: ${WS_API})"
+fi
+
 "$RETH" node \
   --chain "$CHAIN" \
   $NODE_MODE \
@@ -168,6 +190,7 @@ echo
   --authrpc.port "$AUTHRPC_PORT" \
   --authrpc.jwtsecret "$JWT_SECRET" \
   --metrics "${METRICS_ADDR}:${METRICS_PORT}" \
+  "${RPC_FLAGS[@]}" \
   &
 RETH_PID=$!
 
