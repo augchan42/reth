@@ -51,7 +51,7 @@ while true; do
 
   reth_pid="$(pgrep -f 'target/profiling/reth node' | head -1)"
   lh_pid="$(pgrep -f 'lighthouse-eth-mainnet bn' | head -1)"
-  load_pid="$(pgrep -f 'rpc-load.sh' | head -1)"
+  load_pid="$(pgrep -f 'rpc-load.sh|ws-load.py' | head -1)"
 
   exec_blk="$(num "$(printf '%s' "$metrics" | awk -F' ' '/^reth_sync_checkpoint\{stage="Execution"\}/{print $2}')")"
   npv="$(num "$(printf '%s' "$metrics" | awk '/^reth_consensus_engine_beacon_new_payload_valid /{print $2}')")"
@@ -96,7 +96,7 @@ while true; do
   # --- liveness ---
   if [ "$up_r" = 0 ]; then [ "$reth_down" = 0 ] && { alert "reth process is DOWN"; reth_down=1; }; else reth_down=0; fi
   if [ "$up_l" = 0 ]; then [ "$lh_down" = 0 ] && { alert "lighthouse process is DOWN"; lh_down=1; }; else lh_down=0; fi
-  if [ "$up_load" = 0 ]; then [ "$load_down" = 0 ] && { alert "rpc-load.sh is NOT RUNNING — loaded-run data is meaningless without it"; load_down=1; }; else load_down=0; fi
+  if [ "$up_load" = 0 ]; then [ "$load_down" = 0 ] && { alert "load generator (rpc-load.sh / ws-load.py) is NOT RUNNING — loaded-run data is meaningless without it"; load_down=1; }; else load_down=0; fi
 
   # --- reached tip (once) ---
   if [ "$tip_flagged" = 0 ] && [ "$npv" -gt 0 ]; then
