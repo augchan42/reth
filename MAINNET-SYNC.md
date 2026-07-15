@@ -34,6 +34,22 @@ executes every block from genesis (reth has no snap-sync), so expect it to take
 a while even on fast hardware. The steady-state leak clock only starts once the
 node is at the tip and following live.
 
+## 0b. Bandwidth sizing
+
+At defaults (reth 100 outbound + 30 inbound peers, Lighthouse ~100 target peers)
+a mainnet EL+CL pair moves on the order of **hundreds of GB per day** — the
+Jun–Jul 2026 campaign measured ~800 GB/day host-wide, dominated by EL tx gossip
+and CL beacon gossip. On metered hosts this blows through caps in days.
+
+Both run scripts therefore default to lean peering (`MAX_OUTBOUND_PEERS=8` /
+`MAX_INBOUND_PEERS=4` in `run-mem-profiling.sh`, `TARGET_PEERS=15` in
+`run-beacon.sh`), roughly a **~90% bandwidth cut**. A CL-driven tip-follower is
+unaffected for leak-profiling purposes: the CL delivers blocks via the engine
+API. Raise the limits only if txpool gossip realism is part of the experiment
+(the txpool sees proportionally fewer pending transactions with fewer peers).
+Initial sync is also faster with more peers — for the from-genesis sync phase you
+can temporarily raise EL peers, then restart lean once at the tip.
+
 ---
 
 ## 1. Clone

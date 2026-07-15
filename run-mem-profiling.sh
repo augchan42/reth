@@ -55,6 +55,15 @@ NODE_MODE="--full"
 # For a mainnet --full sync, plan for ~1.2 TB and set this to e.g. 1200.
 DISK_CAP_GB=1500
 
+# P2P peer limits — BANDWIDTH control. reth defaults to 100 outbound + 30
+# inbound (~hundreds of GB/day of tx gossip + block propagation on mainnet; the
+# Jun–Jul 2026 campaign moved ~800 GB/day host-wide at defaults). A tip-following
+# profiling node is driven by the CL over the engine API and only needs a handful
+# of EL peers for txpool gossip and fallback bodies. 8/4 cuts EL bandwidth ~90%
+# without affecting the leak-relevant code paths. Raise if txpool realism matters.
+MAX_OUTBOUND_PEERS=8
+MAX_INBOUND_PEERS=4
+
 # Engine API (auth-RPC) — the consensus client connects here. The JWT secret is
 # shared with the CL; it is generated automatically if missing.
 AUTHRPC_ADDR="127.0.0.1"
@@ -186,6 +195,8 @@ fi
   $NODE_MODE \
   --jit \
   --datadir "$DATADIR" \
+  --max-outbound-peers "$MAX_OUTBOUND_PEERS" \
+  --max-inbound-peers "$MAX_INBOUND_PEERS" \
   --authrpc.addr "$AUTHRPC_ADDR" \
   --authrpc.port "$AUTHRPC_PORT" \
   --authrpc.jwtsecret "$JWT_SECRET" \

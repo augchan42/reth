@@ -33,6 +33,12 @@ JWT_SECRET="/data/eth-mainnet/reth/jwt.hex"
 # https://eth-clients.github.io/checkpoint-sync-endpoints/
 CHECKPOINT_URL="https://mainnet.checkpoint.sigp.io"
 
+# BANDWIDTH: Lighthouse defaults to ~100 target peers; beacon gossip (attestations,
+# blocks, blobs) at that level is a large share of host bandwidth. A non-staking
+# node that only drives an EL follows the chain fine on far fewer. 15 keeps gossip
+# healthy; don't go below ~10 or block arrival can get spotty.
+TARGET_PEERS=15
+
 # --------------------------------------------------------------------------- #
 # Sanity checks.
 # --------------------------------------------------------------------------- #
@@ -56,4 +62,5 @@ exec "$LIGHTHOUSE" bn \
   --execution-endpoint "$EXECUTION_ENDPOINT" \
   --execution-jwt "$JWT_SECRET" \
   --checkpoint-sync-url "$CHECKPOINT_URL" \
+  --target-peers "$TARGET_PEERS" \
   --prune-blobs true
